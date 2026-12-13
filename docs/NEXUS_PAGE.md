@@ -41,17 +41,18 @@ The config file is created here after the first launch:
 
 [b]Latest Release[/b]
 
-[b]1.0.7[/b]
+[b]1.0.8[/b]
 
 [list]
-[*]Updated for beta [code]v0.111.0[/code]. Checked the card changes since [code]v0.109.0[/code].
-[*]Added Weak for [code]Haze[/code] and Poison for [code]Outbreak[/code], including when playing in other languages.
-[*]Removed the old [code]Scare[/code] entry. [code]Sidestep[/code] doesn't need a callout.
-[*]Added Indonesian. Auto picks it up from the game's language setting.
-[*][code]Expect a Fight[/code] and [code]Mirage[/code] still don't give Strength or Poison, and [code]Hyperbeam[/code] still loses Focus. No callouts for those.
+[*]Fixed startup compatibility with beta [code]v0.115.0[/code] after [code]CombatManager.set_IsInProgress[/code] was removed.
+[*]Reviewed all 122 new and 28 changed cards in [code]v0.115.0[/code], including the Fool and Tarot cards.
+[*]Added callouts for [code]Hobbling Shot[/code] (Vulnerable/Weak), [code]The Empress[/code] (Vulnerable/Weak), [code]Wah Touch[/code] (Vulnerable), [code]Vitriol[/code] (Weak), [code]Strength[/code] (Strength), [code]Enrapture[/code] (Vigor/Support), [code]Honing[/code] (Double Damage), [code]Quietus[/code] (Double/Triple Damage), and the new Support cards ([code]Compost[/code], [code]Covering Fire[/code], [code]Ensemble[/code], [code]Self Deprecate[/code], [code]Yoga[/code]).
+[*]Suppressed conditional Impaled cards ([code]Nail[/code], [code]Uproot[/code], [code]Wah Hammer[/code]) so they don't trigger false-positive callouts.
+[*]Switched combat lifecycle hooks to safe per-target Harmony patching with [code]CombatManager.Reset[/code], [code]RunManager.CleanUp[/code], and [code]CombatBegan[/code], while keeping compatibility with older builds.
+[*]Added Traditional Chinese ([code]zht[/code]) translation pack and mapped [code]zht[/code] / [code]zh-TW[/code] / [code]zh-Hant[/code] locales to it automatically.
 [/list]
 
-Tested with Slay the Spire 2 v0.111.0.
+Tested with Slay the Spire 2 v0.115.0.
 
 [b]Links[/b]
 
@@ -65,7 +66,7 @@ Tested with Slay the Spire 2 v0.111.0.
 
 Included language codes:
 
-[code]eng, deu, esp, fra, ind, ita, jpn, kor, pol, ptb, rus, spa, tha, tur, zhs[/code]
+[code]eng, deu, esp, fra, ind, ita, jpn, kor, pol, ptb, rus, spa, tha, tur, zhs, zht[/code]
 
 Auto follows your game language. You can edit the wording in [code]mods/partysignals/translations[/code]; the [code].loc[/code] files are plain text.
 

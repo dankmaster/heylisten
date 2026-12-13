@@ -69,7 +69,7 @@ Party Signals migrates existing Hey Listen settings from `%APPDATA%/SlayTheSpire
 
 The `language` value defaults to `auto`, which follows the game's language setting when a matching pack is installed. If the game language is unavailable during startup, Auto falls back to the system locale and then English.
 
-You can also set `language` to a pack code such as `eng`, `deu`, `esp`, `fra`, `ind`, `ita`, `jpn`, `kor`, `pol`, `ptb`, `rus`, `spa`, `tha`, `tur`, or `zhs`. Older and platform-style values like `en`, `id-ID`, `es-ES`, `ja-JP`, `zh-CN`, and `zh-TW` are still accepted and mapped to the matching game-style code.
+You can also set `language` to a pack code such as `eng`, `deu`, `esp`, `fra`, `ind`, `ita`, `jpn`, `kor`, `pol`, `ptb`, `rus`, `spa`, `tha`, `tur`, `zhs`, or `zht`. Older and platform-style values like `en`, `id-ID`, `es-ES`, `ja-JP`, `zh-CN`, and `zh-TW` are still accepted and mapped to the matching game-style code.
 
 The `callout_intro` value defaults to an empty string, which uses the selected language's `bubble_intro` translation. Set it to custom text if you want the first bubble line to say something else.
 
@@ -179,13 +179,13 @@ Keep Nexus publishing local for this project so Nexus API keys and browser sessi
 
 Nexus page copy is tracked in [docs/NEXUS_PAGE.md](docs/NEXUS_PAGE.md). `prepare-release.ps1` builds full GitHub notes in [docs/GITHUB_RELEASE_NOTES.md](docs/GITHUB_RELEASE_NOTES.md), creates a 255-character Nexus file summary in [docs/NEXUS_FILE_DESCRIPTION.md](docs/NEXUS_FILE_DESCRIPTION.md), and refreshes the Nexus page's latest-release block. After the Nexus upload, run the page helper to preview or submit the tracked page text and matching Nexus documentation changelog.
 
-To update the Nexus page copy and documentation changelog without uploading a file, use the browser-profile helper:
+To update the Nexus page copy and changelog via the Nexus Mods v3 API without uploading a file, run:
 
 ```powershell
 .\scripts\update-nexus-page.ps1
 ```
 
-It opens a local browser profile, previews the pending public page/changelog update, fills the page editor from `docs/NEXUS_PAGE.md`, and stops before saving. Run it with `-Save` after reviewing the browser window; that submit path updates the Nexus page text and appends missing Nexus documentation changelog lines without uploading a file.
+By default it prints a preview of the pending description and changelog changes without saving. Run it with `-Save` (or `-Save -Force`) to submit `PATCH /v3/mods/{id}` and append missing changelog lines via `POST /v3/mods/{id}/changelogs`.
 
 Before preparing a release after a Slay the Spire 2 branch switch or game update, run:
 

@@ -37,44 +37,76 @@ if (!(Test-Path -LiteralPath $pckPath)) {
     throw "Could not find SlayTheSpire2.pck under: $GameRoot"
 }
 
-function ConvertFrom-JsonEscapedString {
-    param([string]$Value)
-    if ([string]::IsNullOrEmpty($Value)) {
-        return ""
-    }
+function Read-PckEntryText {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackagePath,
+        [Parameter(Mandatory = $true)][string]$EntryPath
+    )
 
-    return ('"' + $Value + '"') | ConvertFrom-Json
+    $normalizedTarget = $EntryPath.Replace("\", "/").TrimStart("/")
+    $fs = [System.IO.File]::OpenRead($PackagePath)
+    $br = New-Object System.IO.BinaryReader($fs)
+    try {
+        $magic = [System.Text.Encoding]::ASCII.GetString($br.ReadBytes(4))
+        if ($magic -ne "GDPC") {
+            throw "Unexpected Godot PCK header in $PackagePath ($magic)."
+        }
+
+        $pckVersion = $br.ReadUInt32()
+        $null = $br.ReadBytes(12) # Godot major/minor/patch
+        $flags = [uint32]0
+        $fileBase = [uint64]0
+        $dirBase = [uint64]0
+        if ($pckVersion -ge 2) {
+            $flags = $br.ReadUInt32()
+            $fileBase = $br.ReadUInt64()
+            if ($pckVersion -ge 3) {
+                $dirBase = $br.ReadUInt64()
+            }
+        }
+
+        $null = $br.ReadBytes(64) # reserved
+        if ($pckVersion -ge 3 -and $dirBase -gt 0) {
+            $fs.Position = [long]$dirBase
+        }
+
+        $fileCount = $br.ReadUInt32()
+        for ($i = 0; $i -lt $fileCount; $i++) {
+            $pathLen = $br.ReadUInt32()
+            $path = [System.Text.Encoding]::UTF8.GetString($br.ReadBytes([int]$pathLen)).TrimEnd([char]0)
+            $offset = $br.ReadUInt64()
+            $size = $br.ReadUInt64()
+            $null = $br.ReadBytes(16) # md5
+            if ($pckVersion -ge 2) {
+                $null = $br.ReadUInt32() # entry flags
+            }
+
+            $normalizedPath = $path.Replace("\", "/").TrimStart("/")
+            if ($normalizedPath -eq $normalizedTarget -or $normalizedPath -eq ("res://" + $normalizedTarget)) {
+                $absOffset = if (($flags -band 2) -ne 0) { [long]$fileBase + [long]$offset } else { [long]$offset }
+                $fs.Position = $absOffset
+                $bytes = $br.ReadBytes([int]$size)
+                return [System.Text.Encoding]::UTF8.GetString($bytes)
+            }
+        }
+
+        throw "Could not find '$EntryPath' inside $PackagePath."
+    }
+    finally {
+        $br.Dispose()
+        $fs.Dispose()
+    }
 }
 
 function Get-EnglishLocalization {
     param([Parameter(Mandatory = $true)][string]$PackagePath)
 
-    $rg = Get-Command rg -ErrorAction SilentlyContinue
-    if (!$rg) {
-        throw "ripgrep (rg) is required for scanning SlayTheSpire2.pck."
-    }
-
-    $pattern = '"[A-Z0-9_]+\.(title|description)"\s*:\s*"([^"\\]|\\.)*"'
-    $occurrenceCounts = @{}
+    $rawJson = Read-PckEntryText -PackagePath $PackagePath -EntryPath "localization/eng/cards.json"
+    $parsed = $rawJson | ConvertFrom-Json
     $english = @{}
-
-    foreach ($line in & $rg.Source "-a" "-o" $pattern $PackagePath) {
-        if ($line -notmatch '"(?<key>[A-Z0-9_]+\.(?:title|description))"\s*:\s*"(?<value>(?:\\.|[^"\\])*)"') {
-            continue
-        }
-
-        $key = $Matches["key"]
-        if (!$occurrenceCounts.ContainsKey($key)) {
-            $occurrenceCounts[$key] = 0
-        }
-
-        $occurrenceCounts[$key]++
-
-        # The package currently stores German first, English second, then the
-        # remaining translations. Keeping the second occurrence gives us the
-        # readable card text used for this audit.
-        if ($occurrenceCounts[$key] -eq 2) {
-            $english[$key] = ConvertFrom-JsonEscapedString $Matches["value"]
+    foreach ($property in $parsed.PSObject.Properties) {
+        if ($property.Name -match '^[A-Z0-9_]+\.(?:title|description)$') {
+            $english[$property.Name] = [string]$property.Value
         }
     }
 

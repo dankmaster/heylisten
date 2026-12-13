@@ -195,31 +195,26 @@ After uploading, the helper verifies that Nexus returns an API download link for
 
 The local publish flow also opens the logged-in Nexus file editor profile and verifies Nexus' own file metadata for the uploaded file. The observed working state is `manager = 0` and `primary = 1`, and the browser verifier treats the public `nmm=1` download link as authoritative. Pass `-SkipNexusFileUiVerification` only if Nexus' editor is temporarily unavailable and you will check the public Files tab manually before announcing the release.
 
-The current [Nexus v3 OpenAPI schema](https://api-docs.nexusmods.com/) supports upload sessions, update-group versions, and file update group metadata. It does not expose a write endpoint for the public mod page body, so page automation uses a logged-in local browser profile and Nexus' own page-edit endpoints instead of the file-upload API.
+The [Nexus v3 OpenAPI schema](https://api-docs.nexusmods.com/) covers the entire release pipeline end-to-end using your local `NEXUSMODS_API_KEY`:
 
-After a Nexus upload, apply the tracked copy:
+- Single-part uploads with MD5 integrity (`POST /v3/uploads`, falling back to `/v3/uploads/multipart` above 100 MiB) and `POST /v3/uploads/{id}/finalise`.
+- Creating a new file version (`POST /v3/mod-files/{id}/versions`) with `update_mod_version: true`, `allow_mod_manager_download: true`, and `primary_mod_manager_download: true`.
+- Verifying saved metadata, mod-manager flags, and security scan status via `GET /v3/mod-file-versions/{id}`.
+- Updating the mod page summary and BBCode description (`PATCH /v3/mods/{id}`) and appending missing changelog entries (`GET`/`POST /v3/mods/{id}/changelogs`).
 
-- Confirm `docs/NEXUS_PAGE.md` has the right short description, full description, latest release block, documentation links, changelog link, settings list, language list, compatibility note, and install/Vortex notes.
-- Confirm `CHANGELOG.md` has the release section that should appear on the Nexus documentation changelog.
-- Run the local page helper. By default it previews the changes, fills the page editor for review, and stops before saving.
-- Run the helper with `-Save` when ready. It submits the page description and appends missing lines to the matching Nexus documentation changelog entry. If that Nexus changelog version does not exist yet, it creates it.
-- View the public mod page once to catch BBCode or link formatting mistakes.
-
-The page-only browser helper can do the page/changelog update without uploading files:
+To preview or apply the tracked page copy and changelog without uploading a file:
 
 ```powershell
 .\scripts\update-nexus-page.ps1
 ```
 
-The helper uses a local Chromium profile under the ignored build folder so Nexus login cookies stay on this machine. It does not need or read the Nexus API key, and it does not handle raw session tokens. If Nexus asks for login or a CAPTCHA, finish that in the browser window and return to the terminal.
-
-By default, the helper previews the public update, fills the page editor, and stops before saving. Changelog sync is append-only for existing Nexus versions: it keeps current Nexus entries and adds only missing local lines. After reviewing the browser window, submit the public page and documentation changelog update with:
+By default, the helper previews the pending `PATCH /v3/mods/{id}` and `POST /v3/mods/{id}/changelogs` updates without saving. Submit them with:
 
 ```powershell
 .\scripts\update-nexus-page.ps1 -Save
 ```
 
-The `-Save` path requires typing an exact confirmation phrase before it calls the Nexus page/changelog save endpoints. Use `-Save -Force` for an already-approved automated publication. Full local publishing now saves the page and changelog after the upload and file checks; use `-SkipNexusPage` to defer that step. Pass `-SkipChangelog` for a page-only update, or `-Version` to sync a specific `CHANGELOG.md` section. If Chrome is not auto-detected, pass `-ChromePath` or set `NEXUS_BROWSER_PATH`.
+The `-Save` path requires typing an exact confirmation phrase unless `-Force` is passed. Full local publishing runs the v3 upload, v3 metadata verification, and v3 page/changelog sync automatically; use `-SkipNexusPage` to defer the page/changelog step, or `-SkipChangelog` for a description-only update.
 
 The uploader checks the saved file name, version, and description as well as its download link. It prints the new file ID before these checks. If a check fails after creation, inspect or repair that existing file before retrying to avoid duplicate uploads.
 

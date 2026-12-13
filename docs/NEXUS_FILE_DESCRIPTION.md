@@ -1,1 +1,1 @@
-Updated for beta v0.111.0. Checked the card changes since v0.109.0. Added Weak for Haze and Poison for Outbreak, including when playing in other languages. Tested with Slay the Spire 2 v0.111.0.
+Fixed startup compatibility with beta v0.115.0 after CombatManager.set_IsInProgress was removed. Reviewed all 122 new and 28 changed cards in v0.115.0, including the Fool and Tarot cards. Tested with Slay the Spire 2 v0.115.0.

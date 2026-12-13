@@ -493,7 +493,7 @@ namespace PartySignals
         private const string LegacyManifestFileName = "heylisten.json";
         private const string DisabledLegacyManifestFileName = "heylisten.json.disabled-by-party-signals";
         private const string ActiveInstanceDataKey = "PartySignals.ActiveAssemblyPath";
-        private const string ModVersion = "1.0.6";
+        private const string ModVersion = "1.0.8";
         private const string HarmonyId = "partysignals.patch";
         private const string LegacyHarmonyId = "heylisten.patch";
         private const string LogPrefix = "[partysignals]";
@@ -587,11 +587,15 @@ namespace PartySignals
             "bladesymphony",
             "blaze",
             "cacophony",
+            "compost",
             "concoct",
             "constellation",
             "coordinate",
+            "coveringfire",
             "demonicshield",
             "energysurge",
+            "enrapture",
+            "ensemble",
             "fade",
             "flanking",
             "gangup",
@@ -611,6 +615,7 @@ namespace PartySignals
             "outrage",
             "plot",
             "rally",
+            "selfdeprecate",
             "sneaky",
             "soulbound",
             "tagteam",
@@ -618,6 +623,7 @@ namespace PartySignals
             "theball",
             "tutor",
             "underworld",
+            "yoga",
         };
         private static readonly string[] VulnerableCardNames =
         {
@@ -632,6 +638,7 @@ namespace PartySignals
             "fear",
             "gammablast",
             "highfive",
+            "hobblingshot",
             "knowthyplace",
             "madscience",
             "meteorshower",
@@ -639,9 +646,11 @@ namespace PartySignals
             "shockwave",
             "squash",
             "taunt",
+            "theempress",
             "thunderclap",
             "tremble",
             "uppercut",
+            "wahtouch",
         };
         private static readonly string[] WeakCardNames =
         {
@@ -651,6 +660,7 @@ namespace PartySignals
             "fallingstar",
             "gammablast",
             "haze",
+            "hobblingshot",
             "knowthyplace",
             "legsweep",
             "madscience",
@@ -662,7 +672,9 @@ namespace PartySignals
             "shockwave",
             "suckerpunch",
             "suppress",
+            "theempress",
             "uppercut",
+            "vitriol",
         };
         private static readonly string[] StrengthCardNames =
         {
@@ -676,9 +688,11 @@ namespace PartySignals
             "prowess",
             "resonance",
             "setupstrike",
+            "strength",
         };
         private static readonly string[] VigorCardNames =
         {
+            "enrapture",
             "patter",
             "terraforming",
         };
@@ -686,10 +700,12 @@ namespace PartySignals
         {
             "conqueror",
             "flanking",
+            "honing",
         };
         private static readonly string[] DamageMultiplierCardNames =
         {
             "knockdown",
+            "quietus",
         };
         private static readonly string[] FocusCardNames =
         {
@@ -708,6 +724,11 @@ namespace PartySignals
             "poisonedstab",
             "snakebite",
         };
+        private static readonly string[] SuppressedVulnerableCardNames =
+        {
+            "nail",
+            "uproot",
+        };
         private static readonly string[] SuppressedStrengthCardNames =
         {
             "arsenal",
@@ -723,6 +744,7 @@ namespace PartySignals
         private static readonly string[] SuppressedDoubleDamageCardNames =
         {
             "shadowstep",
+            "wahhammer",
         };
         private static readonly string[] SuppressedFocusCardNames =
         {
@@ -738,6 +760,7 @@ namespace PartySignals
         private static readonly string[] SuppressedWeakCardNames =
         {
             "gofortheeyes",
+            "nail",
         };
         private static readonly string[] SuppressedSupportCardNames =
         {
@@ -786,7 +809,7 @@ namespace PartySignals
                 ApplyActiveTranslationPack();
                 TryHookLocaleChanges();
                 HookAssemblyLoad();
-                Harmony.PatchAll(Assembly.GetExecutingAssembly());
+                ApplyHarmonyPatches();
                 TryWireManagerEvents();
                 TryRegisterModConfigUi();
                 Log.Info($"{LogPrefix} Initialized v{ModVersion}. " + BuildSettingsDiagnostic());
@@ -881,92 +904,93 @@ namespace PartySignals
             }
         }
 
-        [HarmonyPatch(typeof(RunManager), "InitializeNewRun")]
-        private static class RunManagerInitializeNewRunPatch
+        private static void ApplyHarmonyPatches()
         {
-            private static void Postfix()
-            {
-                TryWireManagerEvents();
-                ForceRefresh();
-            }
+            var stateChangedPostfix = new HarmonyMethod(typeof(ModEntry), nameof(OnRunOrCombatStateChangedPostfix));
+            var combatResetPostfix = new HarmonyMethod(typeof(ModEntry), nameof(OnCombatResetPostfix));
+            var setIsInProgressPostfix = new HarmonyMethod(typeof(ModEntry), nameof(OnCombatSetIsInProgressPostfix));
+            var recalculateCardValuesPostfix = new HarmonyMethod(typeof(ModEntry), nameof(OnRecalculateCardValuesPostfix));
+            var timelineScreenReadyPostfix = new HarmonyMethod(typeof(ModEntry), nameof(OnTimelineScreenReadyPostfix));
+
+            TryPatchPostfix(typeof(RunManager), "InitializeNewRun", stateChangedPostfix, false);
+            TryPatchPostfix(typeof(RunManager), "InitializeRunLobby", stateChangedPostfix, false);
+            TryPatchPostfix(typeof(RunManager), "InitializeSavedRun", stateChangedPostfix, false);
+            TryPatchPostfix(typeof(RunManager), "set_State", stateChangedPostfix, false);
+            TryPatchPostfix(typeof(RunManager), "CleanUp", combatResetPostfix, true);
+            TryPatchPostfix(typeof(CombatManager), "SetUpCombat", stateChangedPostfix, false);
+            TryPatchPostfix(typeof(CombatManager), "Reset", combatResetPostfix, true);
+            TryPatchPostfix(typeof(CombatManager), "set_IsInProgress", setIsInProgressPostfix, true);
+            TryPatchPostfix(typeof(PlayerCombatState), "RecalculateCardValues", recalculateCardValuesPostfix, false);
+            TryPatchPostfix(typeof(NTimelineScreen), "_Ready", timelineScreenReadyPostfix, false);
         }
 
-        [HarmonyPatch(typeof(RunManager), "InitializeRunLobby")]
-        private static class RunManagerInitializeRunLobbyPatch
+        private static void TryPatchPostfix(Type targetType, string methodName, HarmonyMethod postfix, bool optional)
         {
-            private static void Postfix()
+            var label = (targetType != null ? targetType.Name : "null") + "." + methodName;
+            try
             {
-                TryWireManagerEvents();
-                ForceRefresh();
-            }
-        }
-
-        [HarmonyPatch(typeof(RunManager), "InitializeSavedRun")]
-        private static class RunManagerInitializeSavedRunPatch
-        {
-            private static void Postfix()
-            {
-                TryWireManagerEvents();
-                ForceRefresh();
-            }
-        }
-
-        [HarmonyPatch(typeof(RunManager), "set_State")]
-        private static class RunManagerSetStatePatch
-        {
-            private static void Postfix()
-            {
-                TryWireManagerEvents();
-                ForceRefresh();
-            }
-        }
-
-        [HarmonyPatch(typeof(CombatManager), "SetUpCombat")]
-        private static class CombatManagerSetUpCombatPatch
-        {
-            private static void Postfix()
-            {
-                TryWireManagerEvents();
-                ForceRefresh();
-            }
-        }
-
-        [HarmonyPatch(typeof(CombatManager), "set_IsInProgress")]
-        private static class CombatManagerSetIsInProgressPatch
-        {
-            private static void Postfix(bool value)
-            {
-                if (!value)
+                var target = GetMethodByName(targetType, methodName);
+                if (target == null)
                 {
-                    ClearObservedPlayers();
-                    ClearAllBubbles();
+                    if (!optional)
+                    {
+                        Log.Error($"{LogPrefix} Harmony patch target missing: {label}");
+                    }
+                    else
+                    {
+                        LogDebug($"optional harmony target not present: {label}");
+                    }
+
                     return;
                 }
 
-                TryWireManagerEvents();
-                ForceRefresh();
+                Harmony.Patch(target, postfix: postfix);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"{LogPrefix} Failed to patch {label}: {ex.Message}");
             }
         }
 
-        [HarmonyPatch(typeof(PlayerCombatState), "RecalculateCardValues")]
-        private static class PlayerCombatStateRecalculateCardValuesPatch
+        private static void OnRunOrCombatStateChangedPostfix()
         {
-            private static void Postfix(PlayerCombatState __instance)
-            {
-                if (IsObservedCombatState(__instance))
-                {
-                    RequestRefresh();
-                }
-            }
+            TryWireManagerEvents();
+            ForceRefresh();
         }
 
-        [HarmonyPatch(typeof(NTimelineScreen), "_Ready")]
-        private static class TimelineScreenReadyPatch
+        private static void OnCombatResetPostfix()
         {
-            private static void Postfix()
+            ClearEndedTurnPlayers();
+            ClearAcknowledgements();
+            ResetCombatDiagnostic();
+            ClearObservedPlayers();
+            ClearAllBubbles();
+        }
+
+        private static void OnCombatSetIsInProgressPostfix(bool value)
+        {
+            if (!value)
             {
+                ClearObservedPlayers();
                 ClearAllBubbles();
+                return;
             }
+
+            TryWireManagerEvents();
+            ForceRefresh();
+        }
+
+        private static void OnRecalculateCardValuesPostfix(PlayerCombatState __instance)
+        {
+            if (IsObservedCombatState(__instance))
+            {
+                RequestRefresh();
+            }
+        }
+
+        private static void OnTimelineScreenReadyPostfix()
+        {
+            ClearAllBubbles();
         }
 
         private static void RefreshBubbles()
@@ -2018,6 +2042,11 @@ namespace PartySignals
                 return 14;
             }
 
+            if (string.Equals(normalized, "zht", StringComparison.OrdinalIgnoreCase))
+            {
+                return 15;
+            }
+
             return 100;
         }
 
@@ -2303,6 +2332,7 @@ namespace PartySignals
                 case "tha":
                 case "tur":
                 case "zhs":
+                case "zht":
                     return lower;
                 case "en":
                 case "en-us":
@@ -2380,6 +2410,7 @@ namespace PartySignals
                 case "zh-hans-cn":
                 case "zh-sg":
                 case "zh-hans-sg":
+                    return "zhs";
                 case "zh-tw":
                 case "zh-hant":
                 case "zh-hant-tw":
@@ -2387,7 +2418,7 @@ namespace PartySignals
                 case "zh-hant-hk":
                 case "zh-mo":
                 case "zh-hant-mo":
-                    return "zhs";
+                    return "zht";
             }
 
             if (lower.StartsWith("en-", StringComparison.OrdinalIgnoreCase))
@@ -2453,6 +2484,11 @@ namespace PartySignals
             if (lower.StartsWith("tr-", StringComparison.OrdinalIgnoreCase))
             {
                 return "tur";
+            }
+
+            if (lower.StartsWith("zh-hant", StringComparison.OrdinalIgnoreCase))
+            {
+                return "zht";
             }
 
             if (lower.StartsWith("zh-", StringComparison.OrdinalIgnoreCase))
@@ -2564,6 +2600,7 @@ namespace PartySignals
             if (_observedCombatManager != null)
             {
                 _observedCombatManager.CombatSetUp -= OnCombatSetUp;
+                TryDetachCombatStateEvent(_observedCombatManager, "CombatBegan", OnCombatBegan);
                 _observedCombatManager.CombatEnded -= OnCombatEnded;
                 _observedCombatManager.CombatWon -= OnCombatWon;
                 _observedCombatManager.TurnStarted -= OnTurnStarted;
@@ -2578,6 +2615,7 @@ namespace PartySignals
             if (_observedCombatManager != null)
             {
                 _observedCombatManager.CombatSetUp += OnCombatSetUp;
+                TryAttachCombatStateEvent(_observedCombatManager, "CombatBegan", OnCombatBegan);
                 _observedCombatManager.CombatEnded += OnCombatEnded;
                 _observedCombatManager.CombatWon += OnCombatWon;
                 _observedCombatManager.TurnStarted += OnTurnStarted;
@@ -2587,6 +2625,52 @@ namespace PartySignals
                 _observedCombatManager.AboutToSwitchToEnemyTurn += OnAboutToSwitchToEnemyTurn;
                 _observedCombatManager.PlayerActionsDisabledChanged += OnPlayerActionsDisabledChanged;
             }
+        }
+
+        private static void TryAttachCombatStateEvent(CombatManager combatManager, string eventName, Action<CombatState> handler)
+        {
+            if (combatManager == null || handler == null || string.IsNullOrWhiteSpace(eventName))
+            {
+                return;
+            }
+
+            try
+            {
+                var eventInfo = combatManager.GetType().GetEvent(eventName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (eventInfo != null && eventInfo.EventHandlerType == typeof(Action<CombatState>))
+                {
+                    eventInfo.AddEventHandler(combatManager, handler);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void TryDetachCombatStateEvent(CombatManager combatManager, string eventName, Action<CombatState> handler)
+        {
+            if (combatManager == null || handler == null || string.IsNullOrWhiteSpace(eventName))
+            {
+                return;
+            }
+
+            try
+            {
+                var eventInfo = combatManager.GetType().GetEvent(eventName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (eventInfo != null && eventInfo.EventHandlerType == typeof(Action<CombatState>))
+                {
+                    eventInfo.RemoveEventHandler(combatManager, handler);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void OnCombatBegan(CombatState state)
+        {
+            SyncObservedPlayers();
+            ForceRefresh();
         }
 
         private static void OnRunStarted(RunState state)
@@ -3009,7 +3093,9 @@ namespace PartySignals
             LogHarmonyPatchOwners("RunManager.InitializeRunLobby", GetMethodByName(typeof(RunManager), "InitializeRunLobby"));
             LogHarmonyPatchOwners("RunManager.InitializeSavedRun", GetMethodByName(typeof(RunManager), "InitializeSavedRun"));
             LogHarmonyPatchOwners("RunManager.set_State", GetMethodByName(typeof(RunManager), "set_State"));
+            LogHarmonyPatchOwners("RunManager.CleanUp", GetMethodByName(typeof(RunManager), "CleanUp"));
             LogHarmonyPatchOwners("CombatManager.SetUpCombat", GetMethodByName(typeof(CombatManager), "SetUpCombat"));
+            LogHarmonyPatchOwners("CombatManager.Reset", GetMethodByName(typeof(CombatManager), "Reset"));
             LogHarmonyPatchOwners("CombatManager.set_IsInProgress", GetMethodByName(typeof(CombatManager), "set_IsInProgress"));
             LogHarmonyPatchOwners("PlayerCombatState.RecalculateCardValues", GetMethodByName(typeof(PlayerCombatState), "RecalculateCardValues"));
             LogHarmonyPatchOwners("PlayerCombatState.HasEnoughResourcesFor", GetMethodByName(typeof(PlayerCombatState), "HasEnoughResourcesFor"));
@@ -3664,6 +3750,24 @@ namespace PartySignals
                 return false;
             }
 
+            bool isStarting;
+            if (TryGetBooleanMember(combatManager, "IsStarting", out isStarting) && isStarting)
+            {
+                return false;
+            }
+
+            bool isOverOrEnding;
+            if (TryGetBooleanMember(combatManager, "IsOverOrEnding", out isOverOrEnding) && isOverOrEnding)
+            {
+                return false;
+            }
+
+            bool isEnding;
+            if (TryGetBooleanMember(combatManager, "IsEnding", out isEnding) && isEnding)
+            {
+                return false;
+            }
+
             bool isPlayPhase;
             if (TryGetBooleanMember(combatManager, "IsPlayPhase", out isPlayPhase))
             {
@@ -3810,7 +3914,39 @@ namespace PartySignals
                 return false;
             }
 
+            if (TryIsPlayerReadyToEndTurn(combatManager, player))
+            {
+                return false;
+            }
+
             return true;
+        }
+
+        private static bool TryIsPlayerReadyToEndTurn(CombatManager combatManager, Player player)
+        {
+            if (combatManager == null || player == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                var method = combatManager.GetType().GetMethod(
+                    "IsPlayerReadyToEndTurn",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                    null,
+                    new[] { typeof(Player) },
+                    null);
+                if (method != null && method.ReturnType == typeof(bool))
+                {
+                    return (bool)method.Invoke(combatManager, new object[] { player });
+                }
+            }
+            catch
+            {
+            }
+
+            return false;
         }
 
         private static bool IsCardPlayableNow(Player player, CardModel card)
@@ -4071,6 +4207,8 @@ namespace PartySignals
         {
             switch (callout)
             {
+                case StatusCallout.Vulnerable:
+                    return MatchesAnyExactNormalized(normalizedCardNames, SuppressedVulnerableCardNames);
                 case StatusCallout.Strength:
                     return MatchesAnyExactNormalized(normalizedCardNames, SuppressedStrengthCardNames);
                 case StatusCallout.Vigor:
@@ -4113,7 +4251,8 @@ namespace PartySignals
 
         private static string GetDamageMultiplierDisplayNameOverride(string[] normalizedCardNames, int upgradeLevel)
         {
-            if (MatchesAnyExactNormalized(normalizedCardNames, "knockdown") && upgradeLevel > 0)
+            if (upgradeLevel > 0 &&
+                MatchesAnyExactNormalized(normalizedCardNames, "knockdown", "quietus"))
             {
                 return Translate("status.triple_damage");
             }

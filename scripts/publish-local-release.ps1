@@ -149,7 +149,16 @@ try {
         & (Join-Path $PSScriptRoot "publish-nexus-local.ps1") @nexusArgs
 
         if (!$SkipNexusPage -and (Test-Path -LiteralPath $nexusPagePath)) {
-            & (Join-Path $PSScriptRoot "update-nexus-page.ps1") -Version $Version -NexusModId $NexusModId -Save -Force
+            $pageArgs = @{
+                Version = $Version
+                NexusModId = $NexusModId
+                Save = $true
+                Force = $true
+            }
+            if (![string]::IsNullOrWhiteSpace($NexusApiKey)) {
+                $pageArgs.NexusApiKey = $NexusApiKey
+            }
+            & (Join-Path $PSScriptRoot "update-nexus-page.ps1") @pageArgs
         }
         elseif (Test-Path -LiteralPath $nexusPagePath) {
             Write-Host ""

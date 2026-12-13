@@ -11,6 +11,7 @@ param(
     [switch]$ArchiveExistingFile,
     [switch]$NoDefaultModManagerDownload,
     [switch]$ConfigureApiKey,
+    [switch]$VerifyNexusFileUi,
     [switch]$SkipNexusFileUiVerification,
     [switch]$DryRun
 )
@@ -64,9 +65,9 @@ if ($DryRun) {
     Write-Host "  Category: $FileCategory"
     Write-Host "  Archive existing file: $archiveExisting"
     Write-Host "  Default mod-manager download: $defaultModManagerDownload"
-    Write-Host "  Nexus API manager flag: true (public Vortex button enabled)"
-    Write-Host "  Verify API download link: true"
-    Write-Host "  Verify Nexus file editor options: $(!$SkipNexusFileUiVerification)"
+    Write-Host "  Nexus API v3: /uploads + /mod-files/$FileGroupId/versions (update_mod_version=$($FileCategory -eq 'main'))"
+    Write-Host "  Verify Nexus v3 metadata & mod-manager flags: true"
+    Write-Host "  Verify Nexus file editor UI (optional browser): $($VerifyNexusFileUi.IsPresent -and !$SkipNexusFileUiVerification)"
     return
 }
 
@@ -164,6 +165,7 @@ $envNames = @(
     "NEXUS_PRIMARY_MOD_MANAGER_DOWNLOAD",
     "NEXUS_ALLOW_MOD_MANAGER_DOWNLOAD",
     "NEXUS_SHOW_REQUIREMENTS_POP_UP",
+    "NEXUS_UPDATE_MOD_VERSION",
     "NEXUS_VERIFY_MOD_MANAGER_DOWNLOAD",
     "NEXUS_GAME_DOMAIN",
     "NEXUS_MOD_ID"
@@ -186,6 +188,7 @@ try {
     $env:NEXUS_PRIMARY_MOD_MANAGER_DOWNLOAD = $defaultModManagerDownload
     $env:NEXUS_ALLOW_MOD_MANAGER_DOWNLOAD = "true"
     $env:NEXUS_SHOW_REQUIREMENTS_POP_UP = "false"
+    $env:NEXUS_UPDATE_MOD_VERSION = if ($FileCategory -eq "main") { "true" } else { "false" }
     $env:NEXUS_VERIFY_MOD_MANAGER_DOWNLOAD = "true"
     $env:NEXUS_GAME_DOMAIN = "slaythespire2"
     $env:NEXUS_MOD_ID = $NexusModId
@@ -215,7 +218,7 @@ try {
         throw "Nexus Mods upload failed."
     }
 
-    if (!$SkipNexusFileUiVerification) {
+    if ($VerifyNexusFileUi -and !$SkipNexusFileUiVerification) {
         if ([string]::IsNullOrWhiteSpace($uploadedFileId)) {
             throw "Nexus file editor verification blocked: the upload helper did not report a Nexus file ID."
         }

@@ -1,11 +1,10 @@
-import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { open, rm, stat, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { createHash } from "node:crypto";
+import { open, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
-const apiBase = (process.env.NEXUSMODS_API_BASE || "https://api.nexusmods.com/v3").trim();
-const legacyApiBase = (process.env.NEXUSMODS_LEGACY_API_BASE || apiBase.replace(/\/v3\/?$/, "/v1")).trim();
+const apiBase = (process.env.NEXUSMODS_API_BASE || "https://api.nexusmods.com/v3").trim().replace(/\/+$/, "");
+const SINGLE_PART_MAX_BYTES = 100 * 1024 * 1024;
+const USER_AGENT = "PartySignals release uploader";
 
 function readEnv(name, required = true) {
   const value = (process.env[name] || "").trim();
@@ -33,97 +32,43 @@ function readBool(name, defaultValue) {
   throw new Error(`${name} must be true or false.`);
 }
 
-async function runCurl(extraArgs = []) {
-  return await new Promise((resolve, reject) => {
-    const child = spawn("curl", [
-      "--silent",
-      "--show-error",
-      "--write-out",
-      "\n__PARTYSIGNALS_CURL_STATUS__:%{http_code}",
-      ...extraArgs,
-    ], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.once("error", reject);
-    child.once("close", (code) => {
-      resolve({ code, stdout, stderr });
-    });
-  });
-}
-
 async function apiFetch(apiKey, route, options = {}) {
   const method = options.method || "GET";
   const headers = {
-    "Content-Type": "application/json",
-    "User-Agent": "PartySignals release uploader",
+    Accept: "application/json",
+    apikey: apiKey,
+    "User-Agent": USER_AGENT,
+    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
     ...(options.headers || {}),
   };
 
-  let bodyPath;
-  let keyHeaderPath;
-  try {
-    keyHeaderPath = path.join(os.tmpdir(), `partysignals-nexus-key-${randomUUID()}.txt`);
-    await writeFile(keyHeaderPath, `apikey: ${apiKey}`);
+  const response = await fetch(`${apiBase}${route}`, {
+    method,
+    headers,
+    body: options.body,
+  });
 
-    let extraArgs = ["--request", method, "--header", `@${keyHeaderPath}`];
-    for (const [name, value] of Object.entries(headers)) {
-      extraArgs = [...extraArgs, "--header", `${name}: ${value}`];
-    }
-
-    extraArgs = [...extraArgs, `${apiBase}${route}`];
-
-    if (options.body !== undefined) {
-      bodyPath = path.join(os.tmpdir(), `partysignals-nexus-${randomUUID()}.json`);
-      await writeFile(bodyPath, options.body);
-      extraArgs = [...extraArgs, "--data-binary", `@${bodyPath}`];
-    }
-
-    const { code, stdout, stderr } = await runCurl(extraArgs);
-    if (code !== 0) {
-      throw new Error(`${route} curl failed: ${code} ${stderr.trim()}`);
-    }
-
-    const marker = "\n__PARTYSIGNALS_CURL_STATUS__:";
-    const markerIndex = stdout.lastIndexOf(marker);
-    if (markerIndex < 0) {
-      throw new Error(`${route} curl response did not include a status code.`);
-    }
-
-    const text = stdout.slice(0, markerIndex);
-    const status = Number(stdout.slice(markerIndex + marker.length).trim());
-    const response = {
-      ok: status >= 200 && status < 300,
-      status,
-      text: async () => text,
-      json: async () => JSON.parse(text),
-    };
-
-    if (!response.ok) {
-      throw new Error(`${route} failed: ${response.status} ${await response.text()}`);
-    }
-
-    return response;
+  const text = await response.text();
+  if (!response.ok && !options.allowStatuses?.includes(response.status)) {
+    throw new Error(`${method} ${route} failed: ${response.status} ${text}`);
   }
-  finally {
-    if (bodyPath) {
-      await rm(bodyPath, { force: true });
-    }
 
-    if (keyHeaderPath) {
-      await rm(keyHeaderPath, { force: true });
+  let json = null;
+  if (text) {
+    try {
+      json = JSON.parse(text);
+    }
+    catch {
+      json = null;
     }
   }
+
+  return {
+    ok: response.ok,
+    status: response.status,
+    text,
+    json,
+  };
 }
 
 function buildCompleteMultipartXml(parts) {
@@ -137,6 +82,47 @@ function buildCompleteMultipartXml(parts) {
     .join("\n");
 
   return `<CompleteMultipartUpload>\n${partXml}\n</CompleteMultipartUpload>`;
+}
+
+async function uploadSinglePart(apiKey, filename, size) {
+  const archiveName = path.basename(filename);
+  const fileBuffer = await readFile(filename);
+  const md5Bytes = createHash("md5").update(fileBuffer).digest();
+  const md5Hex = md5Bytes.toString("hex");
+  const md5Base64 = md5Bytes.toString("base64");
+
+  console.log(`Requesting Nexus v3 single-part upload for ${archiveName} (${size} bytes, md5=${md5Hex})`);
+  const createResp = await apiFetch(apiKey, "/uploads", {
+    method: "POST",
+    body: JSON.stringify({
+      filename: archiveName,
+      size_bytes: size,
+      md5: md5Hex,
+    }),
+  });
+
+  const uploadId = createResp.json?.data?.id;
+  const presignedUrl = createResp.json?.data?.presigned_url;
+  if (!uploadId || !presignedUrl) {
+    throw new Error(`Nexus /uploads response missing id or presigned_url: ${createResp.text}`);
+  }
+
+  console.log(`Uploading archive to presigned URL for upload ${uploadId}`);
+  const putResp = await fetch(presignedUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Disposition": `attachment; filename="${archiveName}"`,
+      "Content-MD5": md5Base64,
+      "Content-Length": String(fileBuffer.length),
+    },
+    body: fileBuffer,
+  });
+
+  if (!putResp.ok) {
+    throw new Error(`Single-part upload PUT failed: ${putResp.status} ${await putResp.text()}`);
+  }
+
+  return uploadId;
 }
 
 async function uploadPart(fileHandle, url, partNumber, totalParts, partSizeBytes) {
@@ -170,84 +156,22 @@ async function uploadPart(fileHandle, url, partNumber, totalParts, partSizeBytes
   };
 }
 
-async function waitForUpload(apiKey, uploadId) {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    const response = await apiFetch(apiKey, `/uploads/${uploadId}`, { method: "GET" });
-    const payload = await response.json();
-    const state = payload?.data?.state;
-    console.log(`Polling upload ${uploadId}: state = ${state}`);
-    if (state === "available") {
-      return payload.data;
-    }
-
-    const delayMs = Math.min(2000 * (1.5 ** attempt), 30000);
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-  }
-
-  throw new Error(`Upload processing timed out: ${uploadId}`);
-}
-
-async function verifyModManagerDownload(apiKey, gameDomain, modId, fileId) {
-  if (!gameDomain || !modId || !fileId) {
-    throw new Error("Cannot verify mod-manager download without NEXUS_GAME_DOMAIN, NEXUS_MOD_ID, and the uploaded file ID.");
-  }
-
-  const route = `/games/${encodeURIComponent(gameDomain)}/mods/${encodeURIComponent(modId)}/files/${encodeURIComponent(fileId)}/download_link.json`;
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    const response = await fetch(`${legacyApiBase}${route}`, {
-      method: "GET",
-      headers: {
-        apikey: apiKey,
-        "User-Agent": "PartySignals release uploader",
-      },
-    });
-
-    if (response.ok) {
-      const links = await response.json();
-      if (Array.isArray(links) && links.length > 0) {
-        console.log(`Verified Nexus API download link for file ${fileId}`);
-        return;
-      }
-    }
-
-    if (attempt < 11) {
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-    }
-  }
-
-  throw new Error(`Nexus did not expose an API download link for file ${fileId}. Check the uploaded file state on Nexus.`);
-}
-
-async function main() {
-  const apiKey = readEnv("NEXUSMODS_API_KEY");
-  const fileGroupId = readEnv("NEXUS_FILE_GROUP_ID");
-  const filename = readEnv("NEXUS_UPLOAD_FILENAME");
-  const version = readEnv("NEXUS_UPLOAD_VERSION");
-  const displayName = readEnv("NEXUS_UPLOAD_DISPLAY_NAME", false) || path.basename(filename);
-  const description = readEnv("NEXUS_UPLOAD_DESCRIPTION", false) || undefined;
-  const fileCategory = readEnv("NEXUS_UPLOAD_FILE_CATEGORY", false) || "main";
-  const archiveExistingFile = readBool("NEXUS_ARCHIVE_EXISTING_FILE", false);
-  const primaryModManagerDownload = readBool("NEXUS_PRIMARY_MOD_MANAGER_DOWNLOAD", true);
-  const allowModManagerDownload = readBool("NEXUS_ALLOW_MOD_MANAGER_DOWNLOAD", true);
-  const showRequirementsPopUp = readBool("NEXUS_SHOW_REQUIREMENTS_POP_UP", false);
-  const verifyModManagerDownloadLink = readBool("NEXUS_VERIFY_MOD_MANAGER_DOWNLOAD", allowModManagerDownload);
-  const gameDomain = readEnv("NEXUS_GAME_DOMAIN", false) || "slaythespire2";
-  const modId = readEnv("NEXUS_MOD_ID", false);
-
-  const { size } = await stat(filename);
-  console.log(`Requesting Nexus upload for ${path.basename(filename)} (${size} bytes)`);
-  const multipartResponse = await apiFetch(apiKey, "/uploads/multipart", {
+async function uploadMultipart(apiKey, filename, size) {
+  const archiveName = path.basename(filename);
+  console.log(`Requesting Nexus v3 multipart upload for ${archiveName} (${size} bytes)`);
+  const multipartResp = await apiFetch(apiKey, "/uploads/multipart", {
     method: "POST",
     body: JSON.stringify({
-      filename: path.basename(filename),
+      filename: archiveName,
       size_bytes: size,
     }),
   });
-  const multipart = await multipartResponse.json();
-  const uploadId = multipart.data.id;
-  const partUrls = multipart.data.part_presigned_urls;
-  const partSizeBytes = Number(multipart.data.part_size_bytes);
-  const completeUrl = multipart.data.complete_presigned_url;
+
+  const data = multipartResp.json?.data;
+  const uploadId = data?.id;
+  const partUrls = data?.part_presigned_urls;
+  const partSizeBytes = Number(data?.part_size_bytes);
+  const completeUrl = data?.complete_presigned_url;
 
   console.log(`Created multipart upload: ${uploadId} (${partUrls.length} parts)`);
   const fileHandle = await open(filename, "r");
@@ -261,60 +185,187 @@ async function main() {
     await fileHandle.close();
   }
 
-  const completeResponse = await fetch(completeUrl, {
+  const completeResp = await fetch(completeUrl, {
     method: "POST",
     headers: { "Content-Type": "application/xml" },
     body: buildCompleteMultipartXml(parts),
   });
-  if (!completeResponse.ok) {
-    throw new Error(`Completing multipart upload failed: ${completeResponse.status} ${await completeResponse.text()}`);
+  if (!completeResp.ok) {
+    throw new Error(`Completing multipart upload failed: ${completeResp.status} ${await completeResp.text()}`);
   }
 
-  const finaliseResponse = await apiFetch(apiKey, `/uploads/${uploadId}/finalise`, { method: "POST" });
-  const finalise = await finaliseResponse.json();
-  console.log(`Finalised upload: ${finalise.data.id} (state: ${finalise.data.state})`);
+  return uploadId;
+}
+
+async function waitForUpload(apiKey, uploadId) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const response = await apiFetch(apiKey, `/uploads/${encodeURIComponent(uploadId)}`, { method: "GET" });
+    const state = response.json?.data?.state;
+    console.log(`Polling upload ${uploadId}: state = ${state}`);
+    if (state === "available") {
+      return response.json.data;
+    }
+
+    const delayMs = Math.min(2000 * (1.5 ** attempt), 30000);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+
+  throw new Error(`Upload processing timed out: ${uploadId}`);
+}
+
+async function waitForModFileVersion(apiKey, versionUid) {
+  let latest = null;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const response = await apiFetch(apiKey, `/mod-file-versions/${encodeURIComponent(versionUid)}`, {
+      method: "GET",
+      allowStatuses: [404],
+    });
+    if (response.ok && response.json?.data) {
+      latest = response.json.data;
+      if (latest.security_scan_status && latest.security_scan_status !== "pending") {
+        return latest;
+      }
+      console.log(`Mod file version ${versionUid} scan status: ${latest.security_scan_status} (attempt ${attempt + 1}/8)`);
+    }
+
+    if (attempt < 7) {
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+    }
+  }
+
+  return latest;
+}
+
+async function verifyV3DownloadLink(apiKey, gameDomain, fileId) {
+  if (!gameDomain || !fileId) {
+    return;
+  }
+
+  const route = `/games/${encodeURIComponent(gameDomain)}/mod-file-versions/${encodeURIComponent(fileId)}/download-link`;
+  const response = await apiFetch(apiKey, route, {
+    method: "GET",
+    allowStatuses: [403, 404],
+  });
+
+  if (response.ok) {
+    const links = response.json?.data;
+    if (Array.isArray(links) && links.length > 0) {
+      console.log(`Verified Nexus v3 download link for file ${fileId} (${links.length} CDN mirrors).`);
+      return;
+    }
+  }
+
+  if (response.status === 403) {
+    console.log(`Skipped direct v3 CDN download-link fetch for file ${fileId} (account is not Nexus Premium; v3 metadata checks are authoritative).`);
+    return;
+  }
+
+  console.log(`Nexus v3 download-link endpoint returned HTTP ${response.status} for file ${fileId}: ${response.text}`);
+}
+
+async function main() {
+  const apiKey = readEnv("NEXUSMODS_API_KEY");
+  const modFileId = readEnv("NEXUS_FILE_GROUP_ID");
+  const filename = readEnv("NEXUS_UPLOAD_FILENAME");
+  const version = readEnv("NEXUS_UPLOAD_VERSION");
+  const displayName = readEnv("NEXUS_UPLOAD_DISPLAY_NAME", false) || path.basename(filename);
+  const description = readEnv("NEXUS_UPLOAD_DESCRIPTION", false) || undefined;
+  const fileCategory = readEnv("NEXUS_UPLOAD_FILE_CATEGORY", false) || "main";
+  const archiveExistingFile = readBool("NEXUS_ARCHIVE_EXISTING_FILE", false);
+  const primaryModManagerDownload = readBool("NEXUS_PRIMARY_MOD_MANAGER_DOWNLOAD", fileCategory === "main");
+  const allowModManagerDownload = readBool("NEXUS_ALLOW_MOD_MANAGER_DOWNLOAD", true);
+  const showRequirementsPopUp = readBool("NEXUS_SHOW_REQUIREMENTS_POP_UP", false);
+  const updateModVersion = readBool("NEXUS_UPDATE_MOD_VERSION", fileCategory === "main");
+  const verifyModManagerDownloadLink = readBool("NEXUS_VERIFY_MOD_MANAGER_DOWNLOAD", allowModManagerDownload);
+  const gameDomain = readEnv("NEXUS_GAME_DOMAIN", false) || "slaythespire2";
+  const modId = readEnv("NEXUS_MOD_ID", false);
+
+  const { size } = await stat(filename);
+  const uploadId = size <= SINGLE_PART_MAX_BYTES
+    ? await uploadSinglePart(apiKey, filename, size)
+    : await uploadMultipart(apiKey, filename, size);
+
+  const finaliseResp = await apiFetch(apiKey, `/uploads/${encodeURIComponent(uploadId)}/finalise`, { method: "POST" });
+  console.log(`Finalised upload: ${finaliseResp.json?.data?.id} (state: ${finaliseResp.json?.data?.state})`);
   await waitForUpload(apiKey, uploadId);
 
-  const updateResponse = await apiFetch(apiKey, `/mod-file-update-groups/${fileGroupId}/versions`, {
+  const createPayload = {
+    upload_id: uploadId,
+    name: displayName,
+    description,
+    version,
+    file_category: fileCategory,
+    archive_existing_file: archiveExistingFile,
+    primary_mod_manager_download: primaryModManagerDownload,
+    allow_mod_manager_download: allowModManagerDownload,
+    show_requirements_pop_up: showRequirementsPopUp,
+    update_mod_version: updateModVersion,
+  };
+
+  const createResp = await apiFetch(apiKey, `/mod-files/${encodeURIComponent(modFileId)}/versions`, {
     method: "POST",
-    body: JSON.stringify({
-      upload_id: uploadId,
-      name: displayName,
-      description,
-      version,
-      file_category: fileCategory,
-      archive_existing_file: archiveExistingFile,
-      primary_mod_manager_download: primaryModManagerDownload,
-      allow_mod_manager_download: allowModManagerDownload,
-      show_requirements_pop_up: showRequirementsPopUp,
-    }),
+    body: JSON.stringify(createPayload),
   });
-  const update = await updateResponse.json();
-  const fileId = update?.data?.game_scoped_id;
 
-  console.log(`File updated successfully: ${update.data.id}`);
+  const versionUid = createResp.json?.data?.version?.id;
+  if (!versionUid) {
+    throw new Error(`Nexus v3 createModFileVersion did not return version.id: ${createResp.text}`);
+  }
+
+  console.log(`Created Nexus v3 mod file version: ${versionUid} (mod_file=${modFileId}, position=${createResp.json?.data?.version?.position})`);
+
+  const versionDetail = await waitForModFileVersion(apiKey, versionUid);
+  if (!versionDetail) {
+    throw new Error(`Mod file version ${versionUid} was created, but v3 metadata lookup failed. Inspect before retrying.`);
+  }
+
+  const fileId = versionDetail.game_scoped_id;
   console.log(`file_id=${fileId}`);
-  console.log(`file_uid=${update.data.id}`);
-  console.log(`Mod-manager downloads enabled: ${allowModManagerDownload}`);
-  const metadataResponse = await fetch(`${legacyApiBase}/games/${encodeURIComponent(gameDomain)}/mods/${encodeURIComponent(modId)}/files/${encodeURIComponent(fileId)}.json`, {
-    headers: { apikey: apiKey, "User-Agent": "PartySignals release uploader" },
-  });
-  if (!metadataResponse.ok) {
-    throw new Error(`File ${fileId} was uploaded, but metadata verification failed (${metadataResponse.status}). Check this file before retrying the upload.`);
-  }
-  const metadata = await metadataResponse.json();
+  console.log(`file_uid=${versionUid}`);
+  console.log(`Nexus v3 file verification:`);
+  console.log(`- Name: ${versionDetail.name}`);
+  console.log(`- Version: ${versionDetail.version}`);
+  console.log(`- Category: ${versionDetail.category}`);
+  console.log(`- supports_mod_managers: ${versionDetail.supports_mod_managers}`);
+  console.log(`- is_primary: ${versionDetail.is_primary}`);
+  console.log(`- security_scan_status: ${versionDetail.security_scan_status}`);
+
   const mismatches = [];
-  if (metadata.name !== displayName) mismatches.push("name");
-  if (metadata.version !== version) mismatches.push("version");
-  if (description && metadata.description?.trim() !== description.trim()) mismatches.push("description");
-  if (mismatches.length) {
-    throw new Error(`File ${fileId} was uploaded, but Nexus did not save the expected ${mismatches.join(", ")}. Repair the existing file instead of uploading again.`);
+  if (versionDetail.name !== displayName) mismatches.push(`name (${versionDetail.name} != ${displayName})`);
+  if (versionDetail.version !== version) mismatches.push(`version (${versionDetail.version} != ${version})`);
+  if (description && (versionDetail.description || "").trim() !== description.trim()) {
+    mismatches.push("description");
   }
-  console.log(`Verified Nexus file ${fileId} name, version, and description.`);
-  if (verifyModManagerDownloadLink) {
-    await verifyModManagerDownload(apiKey, gameDomain, modId, fileId);
+  if (Boolean(versionDetail.supports_mod_managers) !== allowModManagerDownload) {
+    mismatches.push(`supports_mod_managers (${versionDetail.supports_mod_managers} != ${allowModManagerDownload})`);
+  }
+  if (primaryModManagerDownload && !versionDetail.is_primary) {
+    mismatches.push("is_primary (expected true)");
+  }
+  if (versionDetail.security_scan_status === "quarantined") {
+    mismatches.push("security_scan_status (quarantined)");
   }
 
+  if (mismatches.length > 0) {
+    throw new Error(`File ${fileId} (${versionUid}) was created, but v3 verification found mismatches: ${mismatches.join(", ")}. Repair the existing file instead of uploading again.`);
+  }
+
+  if (modId) {
+    const modResp = await apiFetch(apiKey, `/games/${encodeURIComponent(gameDomain)}/mods/${encodeURIComponent(modId)}`, {
+      method: "GET",
+    });
+    const modData = modResp.json?.data;
+    if (modData) {
+      console.log(`Verified mod ${modData.game_scoped_id} (v3 id=${modData.id}): version=${modData.version}, main_file_version=${modData.main_file_version?.id || "none"}`);
+    }
+  }
+
+  if (verifyModManagerDownloadLink && versionDetail.security_scan_status === "cleared") {
+    await verifyV3DownloadLink(apiKey, gameDomain, fileId);
+  }
+  else if (versionDetail.security_scan_status === "pending") {
+    console.log(`File ${fileId} is still awaiting Nexus security scan; metadata and mod-manager flags are verified.`);
+  }
 }
 
 main().catch((error) => {

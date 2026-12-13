@@ -1,0 +1,33 @@
+{
+  "code": "zht",
+  "name": "繁體中文",
+  "strings": {
+    "bubble_intro": "嘿，聽我說！",
+    "message.single": "我有 {0}",
+    "message.card_single": "我可以打出 {0} 來提供 {1}",
+    "message.card_two": "我可以打出 {0} 來提供 {1}，還有 {2}",
+    "message.card_many": "我可以打出 {0} 來提供 {1}，還有 {2} 個",
+    "message.support": "我有一張 {0}",
+    "message.support_upgraded": "我有一張 {0}",
+    "message.two": "我有 {0} 和 {1}",
+    "message.many": "我有 {0}，還有 {1} 個",
+    "message.card_two_with_support_action": "我可以打出 {0} 來提供 {1}，並可以{3}使用 {2}",
+    "message.card_many_with_support_action": "我可以打出 {0} 來提供 {1}，還有 {2} 個，並可以{4}使用 {3}",
+    "status.vulnerable": "易傷",
+    "status.double_damage": "雙倍傷害",
+    "status.triple_damage": "三倍傷害",
+    "status.strength": "力量",
+    "status.vigor": "活力",
+    "status.focus": "集中",
+    "status.poison": "中毒",
+    "status.weak": "虛弱",
+    "status.support": "輔助牌",
+    "status.support_upgraded": "升級輔助牌",
+    "message.support_action": "我可以{1}使用 {0}",
+    "message.many_with_support_action": "我有 {0}，還有 {1} 個，並且可以{3}使用 {2}",
+    "message.two_with_support_action": "我有 {0}，還可以{2}使用 {1}",
+    "support_scope.team": "為我們",
+    "support_scope.general": "幫忙",
+    "support_scope.direct": "為你"
+  }
+}
