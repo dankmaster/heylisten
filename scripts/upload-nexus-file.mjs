@@ -111,6 +111,7 @@ async function uploadSinglePart(apiKey, filename, size) {
   const putResp = await fetch(presignedUrl, {
     method: "PUT",
     headers: {
+      "Content-Type": "application/octet-stream",
       "Content-Disposition": `attachment; filename="${archiveName}"`,
       "Content-MD5": md5Base64,
       "Content-Length": String(fileBuffer.length),
@@ -281,9 +282,7 @@ async function main() {
   const modId = readEnv("NEXUS_MOD_ID", false);
 
   const { size } = await stat(filename);
-  const uploadId = size <= SINGLE_PART_MAX_BYTES
-    ? await uploadSinglePart(apiKey, filename, size)
-    : await uploadMultipart(apiKey, filename, size);
+  const uploadId = await uploadMultipart(apiKey, filename, size);
 
   const finaliseResp = await apiFetch(apiKey, `/uploads/${encodeURIComponent(uploadId)}/finalise`, { method: "POST" });
   console.log(`Finalised upload: ${finaliseResp.json?.data?.id} (state: ${finaliseResp.json?.data?.state})`);
